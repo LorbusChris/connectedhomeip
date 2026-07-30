@@ -31,10 +31,25 @@ namespace chip {
 class OpenThreadUbusBorderRouterDriver final : public DeviceLayer::ThreadBorderRouterDriver
 {
 public:
+    using ActiveDatasetObserver = void (*)(void * context, const Thread::OperationalDataset & dataset);
+
     OpenThreadUbusBorderRouterDriver(ubus::UbusManager & ubusManager) : mUbusManager(ubusManager) {}
 
     // Starts tracking otbr. Requires an initialized UbusManager.
     void Init();
+
+    // Called whenever otbr reports a (non-empty) active dataset, both in the
+    // initial snapshot and for later changes. A dataset already known is
+    // replayed immediately.
+    void SetActiveDatasetObserver(ActiveDatasetObserver observer, void * context)
+    {
+        mDatasetObserver        = observer;
+        mDatasetObserverContext = context;
+        if (observer != nullptr && !mActiveDataset.IsEmpty())
+        {
+            observer(context, mActiveDataset);
+        }
+    }
 
     void OnStartup(Listener & listener) override;
     void OnShutdown(Listener & listener) override;
@@ -71,6 +86,8 @@ private:
     ubus::UbusManager & mUbusManager;
     ubus::UbusWatch mOtbr{ "otbr", this };
     Listener * mListener = nullptr;
+    ActiveDatasetObserver mDatasetObserver = nullptr;
+    void * mDatasetObserverContext         = nullptr;
 
     bool mBorderAgentIdValid = false;
     uint8_t mBorderAgentId[kBorderAgentIdLength];
