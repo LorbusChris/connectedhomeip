@@ -142,9 +142,9 @@ private:
 
     void * const mAppState;
     const char * mName;
-    ResolvedCallback mResolvedCb;
-    LostCallback mLostCb;
-    NotificationCallback mNotificationCb;
+    ResolvedCallback mResolvedCb         = nullptr;
+    LostCallback mLostCb                 = nullptr;
+    NotificationCallback mNotificationCb = nullptr;
 
     uint32_t mID = 0;
 };

@@ -238,10 +238,13 @@ void UbusManager::UnregisterEventHandler()
 
 void UbusManager::Lookup(UbusWatch & watch)
 {
-    uint32_t id;
-    int status = ubus_lookup_id(&Context(), watch.mName, &id);
+    uint32_t id = 0;
+    int status  = ubus_lookup_id(&Context(), watch.mName, &id);
     VerifyOrReturn(status != UBUS_STATUS_NOT_FOUND); // don't log "not found"
     VerifyOrReturn(CheckAndLog(status, "ubus_lookup_id"));
+    // ubusd answers a lookup of an object the ACL grants no method of
+    // without the object, so the id stays unset.
+    VerifyOrReturn(id != 0, ChipLogError(DeviceLayer, "ubus object %s is not visible to this user", watch.mName));
     Resolved(watch, id);
 }
 
