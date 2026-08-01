@@ -38,14 +38,15 @@ public:
     // Starts tracking otbr. Requires an initialized UbusManager.
     void Init();
 
-    // Called whenever otbr reports a (non-empty) active dataset, both in the
-    // initial snapshot and for later changes. A dataset already known is
-    // replayed immediately.
+    // Called whenever otbr states the active dataset, both in the initial
+    // snapshot and for later changes, and including the empty dataset that
+    // means the node is no longer on a network. A dataset already stated is
+    // replayed immediately; nothing is reported before otbr has said anything.
     void SetActiveDatasetObserver(ActiveDatasetObserver observer, void * context)
     {
         mDatasetObserver        = observer;
         mDatasetObserverContext = context;
-        if (observer != nullptr && !mActiveDataset.IsEmpty())
+        if (observer != nullptr && mDatasetsKnown)
         {
             observer(context, mActiveDataset);
         }

@@ -365,7 +365,7 @@ void OpenThreadUbusBorderRouterDriver::OnData(blob_attr * msg)
     const bool pendingTaken = pendingDataset.has_value() && TakeDataset(mPendingDataset, pendingDataset.value());
     const bool becameKnown  = activeTaken && !std::exchange(mDatasetsKnown, true);
 
-    if (activeTaken && mDatasetObserver != nullptr && !mActiveDataset.IsEmpty())
+    if (activeTaken && mDatasetObserver != nullptr)
     {
         mDatasetObserver(mDatasetObserverContext, mActiveDataset);
     }
