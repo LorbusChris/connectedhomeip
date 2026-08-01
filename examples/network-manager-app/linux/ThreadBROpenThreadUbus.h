@@ -74,6 +74,8 @@ private:
     void OnOtbrResolved();
     void OnOtbrLost();
     void OnData(blob_attr * msg);
+    void SetInterfaceEnabled(bool enabled);
+    void PushBorderRouterName();
 
     void RequestStatus();
     void OnStatusDone(int status, uint16_t otError);
@@ -88,6 +90,10 @@ private:
     Listener * mListener = nullptr;
     ActiveDatasetObserver mDatasetObserver = nullptr;
     void * mDatasetObserverContext         = nullptr;
+
+    // Thread runs on the interface unless otbr reports the disabled role,
+    // which threadstop leaves behind with the dataset still configured.
+    bool mInterfaceEnabled = false;
 
     bool mBorderAgentIdValid = false;
     uint8_t mBorderAgentId[kBorderAgentIdLength];
