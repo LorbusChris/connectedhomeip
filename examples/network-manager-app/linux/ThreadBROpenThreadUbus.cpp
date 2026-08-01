@@ -28,6 +28,7 @@
 
 #include <cstring>
 #include <memory>
+#include <unistd.h>
 #include <utility>
 
 using namespace chip::ubus;
@@ -132,12 +133,12 @@ void OpenThreadUbusBorderRouterDriver::Init()
 void OpenThreadUbusBorderRouterDriver::OnStartup(Listener & listener)
 {
     mListener = &listener;
-    mListener->OnBorderRouterNameChanged("OpenThread BorderRouter"_span);
+    PushBorderRouterName();
     if (mBorderAgentIdValid)
     {
         mListener->OnBorderAgentIdChanged(BorderAgentId(mBorderAgentId));
     }
-    mListener->OnInterfaceEnabledChanged(!mActiveDataset.IsEmpty());
+    mListener->OnInterfaceEnabledChanged(mInterfaceEnabled);
 }
 
 void OpenThreadUbusBorderRouterDriver::OnShutdown(Listener & listener)
@@ -182,9 +183,9 @@ void OpenThreadUbusBorderRouterDriver::OnProvisionDone(int status, uint16_t otEr
         // once attached: an attach can overrun the controller's interaction timeout.
         // The active_dataset_changed notification may still be on its way.
         mActiveDataset = mProvisioningDataset;
+        SetInterfaceEnabled(true);
         if (mListener != nullptr)
         {
-            mListener->OnInterfaceEnabledChanged(true);
             mListener->OnDatasetChanged(DatasetType::kActive);
         }
     }
@@ -268,9 +269,9 @@ void OpenThreadUbusBorderRouterDriver::OnDeprovisionDone(int status, uint16_t ot
     {
         mActiveDataset.Clear();
         mPendingDataset.Clear();
+        SetInterfaceEnabled(false);
         if (mListener != nullptr)
         {
-            mListener->OnInterfaceEnabledChanged(false);
             mListener->OnDatasetChanged(DatasetType::kActive);
             mListener->OnDatasetChanged(DatasetType::kPending);
         }
@@ -301,6 +302,7 @@ void OpenThreadUbusBorderRouterDriver::OnStatusDone(int status, uint16_t otError
 
 void OpenThreadUbusBorderRouterDriver::OnOtbrResolved()
 {
+    PushBorderRouterName();
     RequestStatus();
     SubmitDeprovision(); // one that waited for otbr
 }
@@ -310,11 +312,12 @@ void OpenThreadUbusBorderRouterDriver::OnOtbrLost()
     // Nothing read from otbr can be confirmed without it: the datasets are
     // unknown until it is back, rather than reported as current.
     const bool wasKnown = std::exchange(mDatasetsKnown, false);
+    mBorderAgentIdValid = false;
     mActiveDataset.Clear();
     mPendingDataset.Clear();
+    SetInterfaceEnabled(false);
     if (mListener != nullptr)
     {
-        mListener->OnInterfaceEnabledChanged(false);
         if (wasKnown)
         {
             mListener->OnDatasetChanged(DatasetType::kActive);
@@ -334,10 +337,16 @@ void OpenThreadUbusBorderRouterDriver::OnOtbrLost()
 
 void OpenThreadUbusBorderRouterDriver::OnData(blob_attr * msg)
 {
+    BlobMsgField<const char *, CHIP_CTST("DeviceRole")> deviceRole;
     BlobMsgField<ByteSpan, CHIP_CTST("BorderAgentId")> borderAgentId;
     BlobMsgField<ByteSpan, CHIP_CTST("ActiveDataset")> activeDataset;
     BlobMsgField<ByteSpan, CHIP_CTST("PendingDataset")> pendingDataset;
-    BlobMsgParse(msg, borderAgentId, activeDataset, pendingDataset);
+    BlobMsgParse(msg, deviceRole, borderAgentId, activeDataset, pendingDataset);
+
+    if (deviceRole.has_value())
+    {
+        SetInterfaceEnabled(strcmp(deviceRole.value(), "disabled") != 0);
+    }
 
     if (borderAgentId.has_value() && borderAgentId->size() == sizeof(mBorderAgentId))
     {
@@ -364,13 +373,36 @@ void OpenThreadUbusBorderRouterDriver::OnData(blob_attr * msg)
     VerifyOrReturn(mListener != nullptr);
     if (activeTaken)
     {
-        mListener->OnInterfaceEnabledChanged(!mActiveDataset.IsEmpty());
         mListener->OnDatasetChanged(DatasetType::kActive);
     }
     if (pendingTaken || becameKnown)
     {
         mListener->OnDatasetChanged(DatasetType::kPending);
     }
+}
+
+void OpenThreadUbusBorderRouterDriver::SetInterfaceEnabled(bool enabled)
+{
+    mInterfaceEnabled = enabled;
+    if (mListener != nullptr)
+    {
+        mListener->OnInterfaceEnabledChanged(enabled);
+    }
+}
+
+void OpenThreadUbusBorderRouterDriver::PushBorderRouterName()
+{
+    VerifyOrReturn(mListener != nullptr);
+    // Every unit reporting the same literal makes a mesh with more than one
+    // border router unreadable. The host name is what the administrator chose
+    // and what otbr already advertises this router as over mDNS.
+    char hostName[kBorderRouterNameMaxLength + 1] = {};
+    if (gethostname(hostName, sizeof(hostName) - 1) == 0 && hostName[0] != '\0')
+    {
+        mListener->OnBorderRouterNameChanged(CharSpan::fromCharString(hostName));
+        return;
+    }
+    mListener->OnBorderRouterNameChanged("OpenThread BorderRouter"_span);
 }
 
 CHIP_ERROR OpenThreadUbusBorderRouterDriver::Invoke(const char * method, ByteSpan dataset, Request *& slot, RequestDone done,
