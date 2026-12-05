@@ -43,6 +43,7 @@ constexpr uint16_t kOtErrorParse        = 6;
 constexpr uint16_t kOtErrorInvalidArgs  = 7;
 constexpr uint16_t kOtErrorInvalidState = 13;
 constexpr uint16_t kOtErrorAlready      = 24;
+constexpr uint16_t kOtErrorRejected     = 37;
 
 constexpr auto kDeprovisionRetryDelay = System::Clock::Seconds16(1);
 
@@ -58,6 +59,7 @@ CHIP_ERROR DriverError(int status, uint16_t otError)
         return CHIP_NO_ERROR;
     case kOtErrorParse:
     case kOtErrorInvalidArgs:
+    case kOtErrorRejected: // by the Leader
         return CHIP_ERROR_INVALID_ARGUMENT;
     case kOtErrorInvalidState:
     case kOtErrorAlready:
@@ -151,8 +153,9 @@ CHIP_ERROR OpenThreadUbusBorderRouterDriver::GetDataset(Thread::OperationalDatas
         RequestStatus();
         return CHIP_ERROR_NOT_CONNECTED;
     }
-    VerifyOrReturnError(type == DatasetType::kActive && !mActiveDataset.IsEmpty(), CHIP_ERROR_NOT_FOUND);
-    dataset = mActiveDataset;
+    const Thread::OperationalDataset & source = (type == DatasetType::kPending) ? mPendingDataset : mActiveDataset;
+    VerifyOrReturnError(!source.IsEmpty(), CHIP_ERROR_NOT_FOUND);
+    dataset = source;
     return CHIP_NO_ERROR;
 }
 
@@ -206,6 +209,28 @@ CHIP_ERROR OpenThreadUbusBorderRouterDriver::ClearActiveDataset(CompletionCallba
     return CHIP_NO_ERROR;
 }
 
+CHIP_ERROR OpenThreadUbusBorderRouterDriver::SetPendingDataset(Thread::OperationalDatasetView dataset,
+                                                               CompletionCallback::Owned onComplete)
+{
+    VerifyOrReturnError(mDatasetsKnown, CHIP_ERROR_BUSY);
+    CHIP_ERROR err = Invoke("set_pending", dataset.AsByteSpan(), mSetPending, &OpenThreadUbusBorderRouterDriver::OnSetPendingDone);
+    VerifyOrReturnError(err == CHIP_NO_ERROR, CHIP_ERROR_BUSY);
+    Register(mPendingUpdate, onComplete.Take());
+    return CHIP_NO_ERROR;
+}
+
+void OpenThreadUbusBorderRouterDriver::OnSetPendingDone(int status, uint16_t otError)
+{
+    // otbr answers once the Leader has accepted or rejected the dataset. The
+    // pending dataset itself arrives with the pending_dataset_changed notification.
+    CHIP_ERROR err = DriverError(status, otError);
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(AppServer, "otbr set_pending failed: %s, otError %u", ubus_strerror(status), otError);
+    }
+    Complete(mPendingUpdate, err);
+}
+
 void OpenThreadUbusBorderRouterDriver::SubmitDeprovision()
 {
     VerifyOrReturn(mDeprovisionWanted && mProvision == nullptr && mDeprovision == nullptr && mOtbr.Resolved());
@@ -242,10 +267,12 @@ void OpenThreadUbusBorderRouterDriver::OnDeprovisionDone(int status, uint16_t ot
     if (status == UBUS_STATUS_OK && otError == kOtErrorNone)
     {
         mActiveDataset.Clear();
+        mPendingDataset.Clear();
         if (mListener != nullptr)
         {
             mListener->OnInterfaceEnabledChanged(false);
             mListener->OnDatasetChanged(DatasetType::kActive);
+            mListener->OnDatasetChanged(DatasetType::kPending);
         }
     }
     else
@@ -284,6 +311,7 @@ void OpenThreadUbusBorderRouterDriver::OnOtbrLost()
     // unknown until it is back, rather than reported as current.
     const bool wasKnown = std::exchange(mDatasetsKnown, false);
     mActiveDataset.Clear();
+    mPendingDataset.Clear();
     if (mListener != nullptr)
     {
         mListener->OnInterfaceEnabledChanged(false);
@@ -295,7 +323,7 @@ void OpenThreadUbusBorderRouterDriver::OnOtbrLost()
     }
 
     // Requests in flight will not be answered.
-    for (Request * request : { mStatus, mProvision, mDeprovision })
+    for (Request * request : { mStatus, mProvision, mDeprovision, mSetPending })
     {
         if (request != nullptr)
         {
@@ -308,7 +336,8 @@ void OpenThreadUbusBorderRouterDriver::OnData(blob_attr * msg)
 {
     BlobMsgField<ByteSpan, CHIP_CTST("BorderAgentId")> borderAgentId;
     BlobMsgField<ByteSpan, CHIP_CTST("ActiveDataset")> activeDataset;
-    BlobMsgParse(msg, borderAgentId, activeDataset);
+    BlobMsgField<ByteSpan, CHIP_CTST("PendingDataset")> pendingDataset;
+    BlobMsgParse(msg, borderAgentId, activeDataset, pendingDataset);
 
     if (borderAgentId.has_value() && borderAgentId->size() == sizeof(mBorderAgentId))
     {
@@ -321,8 +350,11 @@ void OpenThreadUbusBorderRouterDriver::OnData(blob_attr * msg)
         }
     }
 
-    const bool activeTaken = activeDataset.has_value() && TakeDataset(mActiveDataset, activeDataset.value());
-    const bool becameKnown = activeTaken && !std::exchange(mDatasetsKnown, true);
+    // status carries both datasets, a notification one. An empty pending dataset
+    // means that a scheduled migration has completed.
+    const bool activeTaken  = activeDataset.has_value() && TakeDataset(mActiveDataset, activeDataset.value());
+    const bool pendingTaken = pendingDataset.has_value() && TakeDataset(mPendingDataset, pendingDataset.value());
+    const bool becameKnown  = activeTaken && !std::exchange(mDatasetsKnown, true);
 
     VerifyOrReturn(mListener != nullptr);
     if (activeTaken)
@@ -330,7 +362,7 @@ void OpenThreadUbusBorderRouterDriver::OnData(blob_attr * msg)
         mListener->OnInterfaceEnabledChanged(!mActiveDataset.IsEmpty());
         mListener->OnDatasetChanged(DatasetType::kActive);
     }
-    if (becameKnown)
+    if (pendingTaken || becameKnown)
     {
         mListener->OnDatasetChanged(DatasetType::kPending);
     }

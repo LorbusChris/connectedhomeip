@@ -44,6 +44,10 @@ public:
     CHIP_ERROR SetActiveDataset(Thread::OperationalDatasetView dataset, CompletionCallback::Owned onComplete) override;
     CHIP_ERROR ClearActiveDataset(CompletionCallback::Owned onComplete) override;
 
+    // otbr's set_pending sends MGMT_PENDING_SET, so a running network can be migrated.
+    bool SupportsSetPendingDataset() override { return true; }
+    CHIP_ERROR SetPendingDataset(Thread::OperationalDatasetView dataset, CompletionCallback::Owned onComplete) override;
+
 private:
     struct Request;
     using RequestDone  = void (OpenThreadUbusBorderRouterDriver::*)(int status, uint16_t otError);
@@ -61,6 +65,7 @@ private:
     void OnProvisionDone(int status, uint16_t otError);
     void SubmitDeprovision();
     void OnDeprovisionDone(int status, uint16_t otError);
+    void OnSetPendingDone(int status, uint16_t otError);
     static void RetryDeprovision(System::Layer * layer, void * self);
 
     ubus::UbusManager & mUbusManager;
@@ -70,19 +75,22 @@ private:
     bool mBorderAgentIdValid = false;
     uint8_t mBorderAgentId[kBorderAgentIdLength];
 
-    // Whether otbr has stated the active dataset since it appeared. Until then
+    // Whether otbr has stated its datasets since it appeared. Until then
     // GetDataset() fails rather than report a missing dataset.
     bool mDatasetsKnown = false;
     Thread::OperationalDataset mActiveDataset;
+    Thread::OperationalDataset mPendingDataset;
 
     // otbr invocations in flight; at most one of each.
     Request * mStatus      = nullptr;
     Request * mProvision   = nullptr;
     Request * mDeprovision = nullptr;
+    Request * mSetPending  = nullptr;
 
     // Completions of the cluster's operations in flight.
-    Callback::Cancelable * mActivation = nullptr;
-    Callback::Cancelable * mClear      = nullptr;
+    Callback::Cancelable * mActivation    = nullptr;
+    Callback::Cancelable * mClear         = nullptr;
+    Callback::Cancelable * mPendingUpdate = nullptr;
 
     // The dataset of the provision in flight.
     Thread::OperationalDataset mProvisioningDataset;
