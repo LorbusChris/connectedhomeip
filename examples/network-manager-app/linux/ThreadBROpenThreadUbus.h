@@ -18,47 +18,77 @@
 #pragma once
 
 #include "UbusManager.h"
-#include <app/clusters/thread-border-router-management-server/thread-br-delegate.h>
+
+#include <lib/support/ThreadOperationalDataset.h>
+#include <platform/ThreadBorderRouterDriver.h>
+#include <system/SystemLayer.h>
 
 struct blob_attr;
 
 namespace chip {
 
-class OpenThreadUbusBorderRouterDelegate final : public app::Clusters::ThreadBorderRouterManagement::Delegate
+// Drives the otbr-agent of OpenWrt's openthread-br package over ubus.
+class OpenThreadUbusBorderRouterDriver final : public DeviceLayer::ThreadBorderRouterDriver
 {
 public:
-    OpenThreadUbusBorderRouterDelegate(ubus::UbusManager & ubusManager) : mUbusManager(ubusManager) {}
+    OpenThreadUbusBorderRouterDriver(ubus::UbusManager & ubusManager) : mUbusManager(ubusManager) {}
 
-    CHIP_ERROR Init(AttributeChangeCallback * attributeChangeCallback) override;
+    // Starts tracking otbr. Requires an initialized UbusManager.
+    void Init();
 
-    void GetBorderRouterName(MutableCharSpan & borderRouterName) override;
-    CHIP_ERROR GetBorderAgentId(MutableByteSpan & borderAgentId) override;
-    uint16_t GetThreadVersion() override;
-    bool GetInterfaceEnabled() override;
+    void OnStartup(Listener & listener) override;
+    void OnShutdown(Listener & listener) override;
+
+    uint16_t GetThreadVersion() override { return /* Thread 1.4.0 */ 5; }
     CHIP_ERROR GetDataset(Thread::OperationalDataset & dataset, DatasetType type) override;
-    void SetActiveDataset(const Thread::OperationalDataset & activeDataset, uint32_t sequenceNum,
-                          ActivateDatasetCallback * callback) override;
-
-    bool GetPanChangeSupported() override { return false; }
-    CHIP_ERROR CommitActiveDataset() override { return CHIP_NO_ERROR; }
-    CHIP_ERROR RevertActiveDataset() override { return CHIP_ERROR_NOT_IMPLEMENTED; }
-    CHIP_ERROR SetPendingDataset(const chip::Thread::OperationalDataset &) override { return CHIP_ERROR_NOT_IMPLEMENTED; }
+    CHIP_ERROR SetActiveDataset(Thread::OperationalDatasetView dataset, CompletionCallback::Owned onComplete) override;
+    CHIP_ERROR ClearActiveDataset(CompletionCallback::Owned onComplete) override;
 
 private:
-    void OnDataReceived(blob_attr * msg);
-    void ReportAttributeChanged(AttributeId attributeId);
+    struct Request;
+    using RequestDone  = void (OpenThreadUbusBorderRouterDriver::*)(int status, uint16_t otError);
+    using ReplyHandler = void (OpenThreadUbusBorderRouterDriver::*)(blob_attr * msg);
 
-    AttributeChangeCallback * mAttributeChangeCallback = nullptr;
+    CHIP_ERROR Invoke(const char * method, ByteSpan dataset, Request *& slot, RequestDone done, ReplyHandler reply = nullptr);
+    void Abort(Request * request);
+
+    void OnOtbrResolved();
+    void OnOtbrLost();
+    void OnData(blob_attr * msg);
+
+    void RequestStatus();
+    void OnStatusDone(int status, uint16_t otError);
+    void OnProvisionDone(int status, uint16_t otError);
+    void SubmitDeprovision();
+    void OnDeprovisionDone(int status, uint16_t otError);
+    static void RetryDeprovision(System::Layer * layer, void * self);
 
     ubus::UbusManager & mUbusManager;
     ubus::UbusWatch mOtbr{ "otbr", this };
+    Listener * mListener = nullptr;
 
-    bool mBorderAgentIDValid = false;
-    uint8_t mBorderAgentID[app::Clusters::ThreadBorderRouterManagement::kBorderAgentIdLength];
+    bool mBorderAgentIdValid = false;
+    uint8_t mBorderAgentId[kBorderAgentIdLength];
 
+    // Whether otbr has stated the active dataset since it appeared. Until then
+    // GetDataset() fails rather than report a missing dataset.
+    bool mDatasetsKnown = false;
     Thread::OperationalDataset mActiveDataset;
-    ActivateDatasetCallback * mActivateDatasetCallback = nullptr;
-    uint32_t mActivateDatasetSequence;
+
+    // otbr invocations in flight; at most one of each.
+    Request * mStatus      = nullptr;
+    Request * mProvision   = nullptr;
+    Request * mDeprovision = nullptr;
+
+    // Completions of the cluster's operations in flight.
+    Callback::Cancelable * mActivation = nullptr;
+    Callback::Cancelable * mClear      = nullptr;
+
+    // The dataset of the provision in flight.
+    Thread::OperationalDataset mProvisioningDataset;
+    // A deprovision still to be sent: otbr is away, busy, or a provision it
+    // has to follow is in flight.
+    bool mDeprovisionWanted = false;
 };
 
 } // namespace chip

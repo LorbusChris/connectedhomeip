@@ -46,6 +46,7 @@ using namespace chip::app::Clusters;
 
 #if MATTER_ENABLE_UBUS
 ubus::UbusManager gUbusManager{};
+OpenThreadUbusBorderRouterDriver gThreadBorderRouterDriver{ gUbusManager };
 #endif
 
 std::optional<DefaultThreadNetworkDirectoryServer> gThreadNetworkDirectoryServer;
@@ -67,13 +68,12 @@ void emberAfThreadBorderRouterManagementClusterInitCallback(EndpointId endpoint)
 {
     VerifyOrDie(!gThreadBorderRouterManagementServer);
 #if MATTER_ENABLE_UBUS
-    static OpenThreadUbusBorderRouterDelegate delegate{ gUbusManager };
+    gThreadBorderRouterManagementServer.emplace(endpoint, gThreadBorderRouterDriver, Server::GetInstance().GetFailSafeContext());
 #else
     static FakeBorderRouterDelegate delegate{};
+    gThreadBorderRouterManagementServer.emplace(endpoint, &delegate, Server::GetInstance().GetFailSafeContext());
 #endif
-    TEMPORARY_RETURN_IGNORED gThreadBorderRouterManagementServer
-        .emplace(endpoint, &delegate, Server::GetInstance().GetFailSafeContext())
-        .Init();
+    TEMPORARY_RETURN_IGNORED gThreadBorderRouterManagementServer->Init();
 }
 
 // AuthenticatorDriver for standalone testing. There is no real PDC authenticator, so the driver
@@ -152,6 +152,7 @@ static void ApplicationEarlyInit()
 {
 #if MATTER_ENABLE_UBUS
     SuccessOrDie(gUbusManager.Init());
+    gThreadBorderRouterDriver.Init();
 #endif
 }
 
