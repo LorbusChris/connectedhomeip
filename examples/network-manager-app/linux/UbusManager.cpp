@@ -87,6 +87,21 @@ void UbusManager::Shutdown()
 void UbusManager::HandleConnectionLost()
 {
     ChipLogProgress(DeviceLayer, "Ubus connection lost, reconnection will be attempted periodically");
+
+    // Requests still in flight will never be answered on this connection, and
+    // ubus_shutdown() leaves them registered without completing them. Fail
+    // them so their owners see the outcome and can release what they hold.
+    // Abort first, so the completion cannot re-enter a half-torn list.
+    while (!list_empty(&Context().requests))
+    {
+        ubus_request * req = list_first_entry(&Context().requests, ubus_request, list);
+        ubus_abort_request(&Context(), req);
+        if (req->complete_cb != nullptr)
+        {
+            req->complete_cb(req, UBUS_STATUS_CONNECTION_FAILED);
+        }
+    }
+
     ubus_shutdown(&Context());
 
     ResetEventHandler();
